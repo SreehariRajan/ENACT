@@ -1,0 +1,214 @@
+--- a/hmr4d/utils/body_model/smplx_lite.py
++++ b/hmr4d/utils/body_model/smplx_lite.py
+@@ -14,7 +14,7 @@
+ class SmplxLite(nn.Module):
+     def __init__(
+         self,
+-        model_path=PROJ_ROOT / "inputs/checkpoints/body_models/smplx",
++        model_path="../../deps/body_models/smplx",
+         gender="neutral",
+         num_betas=10,
+     ):
+@@ -26,6 +26,8 @@
+             smplx_path = Path(model_path) / f"SMPLX_{gender.upper()}.npz"
+         else:
+             smplx_path = model_path
++        
++        print(f"Loading SMPLX model from {smplx_path} ...") 
+         assert smplx_path.exists()
+         model_data = np.load(smplx_path, allow_pickle=True)
+ 
+--- a/hmr4d/utils/smplx_utils.py
++++ b/hmr4d/utils/smplx_utils.py
+@@ -18,7 +18,7 @@
+ def make_smplx(type="neu_fullpose", **kwargs):
+     if type == "neu_fullpose":
+         model = smplx.create(
+-            model_path="inputs/models/smplx/SMPLX_NEUTRAL.npz", use_pca=False, flat_hand_mean=True, **kwargs
++            model_path="../../deps/body_models/smplx/SMPLX_NEUTRAL.npz", use_pca=False, flat_hand_mean=True, **kwargs
+         )
+     elif type == "supermotion":
+         # SuperMotion is trained on BEDLAM dataset, the smplx config is the same except only 10 betas are used
+@@ -29,7 +29,7 @@
+             "flat_hand_mean": False,
+         }
+         bm_kwargs.update(kwargs)
+-        model = BodyModelSMPLX(model_path=PROJ_ROOT / "inputs/checkpoints/body_models", **bm_kwargs)
++        model = BodyModelSMPLX(model_path="../../deps/body_models", **bm_kwargs)
+     elif type == "supermotion_EVAL3DPW":
+         # SuperMotion is trained on BEDLAM dataset, the smplx config is the same except only 10 betas are used
+         bm_kwargs = {
+@@ -39,7 +39,7 @@
+             "flat_hand_mean": True,
+         }
+         bm_kwargs.update(kwargs)
+-        model = BodyModelSMPLX(model_path="inputs/checkpoints/body_models", **bm_kwargs)
++        model = BodyModelSMPLX(model_path="../../deps/body_models", **bm_kwargs)
+     elif type == "supermotion_coco17":
+         # Fast but only predicts 17 joints
+         model = SmplxLiteCoco17()
+@@ -58,7 +58,7 @@
+             # create_expression=True, create_jaw_pose=Ture
+         }
+         # A /smplx folder should exist under the model_path
+-        model = BodyModelSMPLX(model_path="inputs/checkpoints/body_models", **bm_kwargs)
++        model = BodyModelSMPLX(model_path="../../deps/body_models", **bm_kwargs)
+     elif type == "rich-smplh":
+         bm_kwargs = {
+             "model_type": "smplh",
+@@ -66,12 +66,12 @@
+             "use_pca": False,
+             "flat_hand_mean": True,
+         }
+-        model = BodyModelSMPLH(model_path="inputs/checkpoints/body_models", **bm_kwargs)
++        model = BodyModelSMPLH(model_path="../../deps/body_models", **bm_kwargs)
+ 
+     elif type in ["smplx-circle", "smplx-groundlink"]:
+         # don't use hand
+         bm_kwargs = {
+-            "model_path": "inputs/checkpoints/body_models",
++            "model_path": "../../deps/body_models",
+             "model_type": "smplx",
+             "gender": kwargs.get("gender"),
+             "num_betas": 16,
+@@ -95,7 +95,7 @@
+ 
+         bm_kwargs = {
+             "model_type": "smplx",
+-            "model_path": "inputs/checkpoints/body_models",
++            "model_path": "../../deps/body_models",
+             "gender": "neutral",
+             "use_pca": False,
+             "use_face_contour": True,
+@@ -106,7 +106,7 @@
+     elif type == "smplx-samp":
+         # don't use hand
+         bm_kwargs = {
+-            "model_path": "inputs/checkpoints/body_models",
++            "model_path": "../../deps/body_models",
+             "model_type": "smplx",
+             "gender": kwargs.get("gender"),
+             "num_betas": 10,
+@@ -117,7 +117,7 @@
+     elif type == "smplx-bedlam":
+         # don't use hand
+         bm_kwargs = {
+-            "model_path": "inputs/checkpoints/body_models",
++            "model_path": "../../deps/body_models",
+             "model_type": "smplx",
+             "gender": kwargs.get("gender"),
+             "num_betas": 11,
+@@ -133,7 +133,7 @@
+             ), "smplx-fit3d use neutral model: https://github.com/sminchisescu-research/imar_vision_datasets_tools/blob/e8c8f83ffac23cc36adf8ec8d0fd1c55679484ef/util/smplx_util.py#L15C34-L15C34"
+ 
+         bm_kwargs = {
+-            "model_path": "inputs/checkpoints/body_models/smplx",
++            "model_path": "../../deps/body_models/smplx",
+             "gender": kwargs.get("gender"),
+             "num_betas": 10,
+             "num_expression": 10,
+@@ -142,7 +142,7 @@
+ 
+     elif type == "smpl":
+         bm_kwargs = {
+-            "model_path": PROJ_ROOT / "inputs/checkpoints/body_models",
++            "model_path": PROJ_ROOT / "../../deps/body_models",
+             "model_type": "smpl",
+             "gender": "neutral",
+             "num_betas": 10,
+@@ -161,7 +161,7 @@
+             "use_pca": False,
+             "flat_hand_mean": False,
+         }
+-        model = BodyModelSMPLH(model_path="inputs/checkpoints/body_models", **bm_kwargs)
++        model = BodyModelSMPLH(model_path="../../deps/body_models", **bm_kwargs)
+ 
+     else:
+         raise NotImplementedError
+--- a/tools/demo/demo.py
++++ b/tools/demo/demo.py
+@@ -32,7 +32,7 @@
+ from hmr4d.utils.geo_transform import apply_T_on_points, compute_T_ayfz2ay
+ from einops import einsum, rearrange
+ 
+-
++import time
+ CRF = 23  # 17 is lossless, every +6 halves the mp4 size
+ 
+ 
+@@ -99,6 +99,7 @@
+ def run_preprocess(cfg):
+     Log.info(f"[Preprocess] Start!")
+     tic = Log.time()
++    run_secs = {}  
+     video_path = cfg.video_path
+     paths = cfg.paths
+     static_cam = cfg.static_cam
+@@ -107,7 +108,9 @@
+     # Get bbx tracking result
+     if not Path(paths.bbx).exists():
+         tracker = Tracker()
++        _t = Log.sync_time()
+         bbx_xyxy = tracker.get_one_track(video_path).float()  # (L, 4)
++        run_secs["track"] = Log.sync_time() - _t
+         bbx_xys = get_bbx_xys_from_xyxy(bbx_xyxy, base_enlarge=1.2).float()  # (L, 3) apply aspect ratio and enlarge
+         torch.save({"bbx_xyxy": bbx_xyxy, "bbx_xys": bbx_xys}, paths.bbx)
+         del tracker
+@@ -123,7 +126,9 @@
+     # Get VitPose
+     if not Path(paths.vitpose).exists():
+         vitpose_extractor = VitPoseExtractor()
++        _t = Log.sync_time()
+         vitpose = vitpose_extractor.extract(video_path, bbx_xys)
++        run_secs["vitpose"] = Log.sync_time() - _t
+         torch.save(vitpose, paths.vitpose)
+         del vitpose_extractor
+     else:
+@@ -137,7 +142,9 @@
+     # Get vit features
+     if not Path(paths.vit_features).exists():
+         extractor = Extractor()
++        _t = Log.sync_time()
+         vit_features = extractor.extract_video_features(video_path, bbx_xys)
++        run_secs["features"] = Log.sync_time() - _t
+         torch.save(vit_features, paths.vit_features)
+         del extractor
+     else:
+@@ -170,6 +177,7 @@
+             Log.info(f"[Preprocess] slam results from {paths.slam}")
+ 
+     Log.info(f"[Preprocess] End. Time elapsed: {Log.time()-tic:.2f}s")
++    return run_secs  
+ 
+ 
+ def load_data_dict(cfg):
+@@ -310,7 +318,7 @@
+     Log.info(f'[GPU]: {torch.cuda.get_device_properties("cuda")}')
+ 
+     # ===== Preprocess and save to disk ===== #
+-    run_preprocess(cfg)
++    run_secs = run_preprocess(cfg)
+     data = load_data_dict(cfg)
+ 
+     # ===== HMR4D ===== #
+@@ -321,11 +329,19 @@
+         model = model.eval().cuda()
+         tic = Log.sync_time()
+         pred = model.predict(data, static_cam=cfg.static_cam)
++        run_secs["hmr4d"] = Log.sync_time() - tic    # ← capture the run
+         pred = detach_to_cpu(pred)
+         data_time = data["length"] / 30
+         Log.info(f"[HMR4D] Elapsed: {Log.sync_time() - tic:.2f}s for data-length={data_time:.1f}s")
+         torch.save(pred, paths.hmr4d_results)
+-
++    import json
++    total = sum(run_secs.values())
++    with open(Path(cfg.output_dir) / "timing_run.json", "w") as f:
++        json.dump({"stage": "3b", "name": "GVHMR Pose Init",
++                   "run_seconds": round(total, 2),
++                   "breakdown": {k: round(v, 2) for k, v in run_secs.items()}},
++                  f, indent=2)
++    Log.info(f"[timing] GVHMR run only: {total:.2f}s  {run_secs}")
+     # ===== Render ===== #
+     render_incam(cfg)
+     render_global(cfg)

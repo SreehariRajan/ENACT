@@ -1,0 +1,1532 @@
+--- a/fetch_data.sh
++++ b/fetch_data.sh
+@@ -1,5 +1,18 @@
+ #!/bin/bash
+ 
++# ============================================================
++# CREDENTIALS for https://interactvlm.is.tue.mpg.de
++# Either export them before running:
++#   export MPG_USERNAME="you@example.com"
++#   export MPG_PASSWORD="..."
++# or leave them unset and you will be prompted.
++# ============================================================
++USERNAME="${MPG_USERNAME:-}"
++PASSWORD="${MPG_PASSWORD:-}"
++[ -n "$USERNAME" ] || read -r -p "Username: " USERNAME
++[ -n "$PASSWORD" ] || { read -r -s -p "Password: " PASSWORD; echo; }
++# ============================================================
++
+ urle () { 
+     [[ "${1}" ]] || return 1
+     local LANG=C i x
+@@ -10,6 +23,10 @@
+     echo
+ }
+ 
++# Encode credentials
++username=$(urle $USERNAME)
++password=$(urle $PASSWORD)
++
+ # Function to download, unzip, and remove the zip file
+ download_and_unzip() {
+     local url=$1
+@@ -30,15 +47,6 @@
+     rm $output_file
+ }
+ 
+-# Prompt for credentials
+-echo -e "\nYou need to register at https://interactvlm.is.tue.mpg.de"
+-read -p "Username:" username
+-read -sp "Password:" password
+-echo
+-
+-username=$(urle $username)
+-password=$(urle $password)
+-
+ mkdir -p ./trained_models
+ 
+ # Define download URLs
+@@ -56,42 +64,33 @@
+ 
+ # Check command line arguments
+ if [ $# -eq 0 ]; then
+-    # No arguments provided - download all files
+     echo "No argument provided. Downloading all files..."
+     download_and_unzip "$DATA_URL"
+     download_and_unzip "$HCONTACT_DAMON_MODEL_URL"
+     download_and_unzip "$OAFFORD_LEMON_PIAD_MODEL_URL"
+     download_and_unzip "$H2DCONTACT_MODEL_URL"
+ elif [ "$1" = "damon-dataset" ]; then
+-    # damon-dataset argument provided - download only that file
+     echo "Downloading DAMON dataset only..."
+     download_and_extract_targz "$DAMON_DATASET_URL"
+ elif [ "$1" = "lemon-dataset" ]; then
+-    # lemon-dataset argument provided - download only that file
+     echo "Downloading LEMON dataset only..."
+     download_and_extract_targz "$LEMON_DATASET_URL"
+ elif [ "$1" = "piad-ocontact-dataset" ]; then
+-    # piad-ocontact-dataset argument provided - download only that file
+     echo "Downloading PIAD Object Contact dataset only..."
+     download_and_extract_targz "$PIAD_OCONTACT_DATASET_URL"
+ elif [ "$1" = "pico-dataset" ]; then
+-    # pico-dataset argument provided - download only that file
+     echo "Downloading PICO dataset only..."
+     download_and_extract_targz "$PICO_DATASET_URL"
+ elif [ "$1" = "hcontact-wScene" ]; then
+-    # hcontact-wScene argument provided - download the specific model
+     echo "Downloading Human Contact with Scene model..."
+     download_and_unzip "$HCONTACT_DAMON_LEMON_RICH_WSCENE_MODEL_URL"
+ elif [ "$1" = "h2dcontact" ]; then
+-    # h2dcontact argument provided - download the specific model
+     echo "Downloading 2D Human Contact model..."
+     download_and_unzip "$H2DCONTACT_MODEL_URL"
+ elif [ "$1" = "joint-reconstruction" ]; then
+-    # joint-reconstruction argument provided - download the specific model
+     echo "Downloading Joint Human-Object Contact model..."
+     download_and_unzip "$HCONTACT_OCONTACT_MODEL_URL"
+ elif [ "$1" = "optim-demo-data" ]; then
+-    # optim-demo-data argument provided - download the specific demo data
+     echo "Downloading Optimization Demo Data..."
+     download_and_unzip "$OPTIM_DEMO_DATA_URL"
+ else
+--- a/model/InteractVLM.py
++++ b/model/InteractVLM.py
+@@ -18,6 +18,10 @@
+ 
+ 
+ class ModifiedSAM(nn.Module):
++    """
++    Standalone SAM wrapper.  Instantiated and owned entirely by run_demo.py —
++    never registered inside InteractVLMModel, so model.cuda() never touches it.
++    """
+     def __init__(self, original_sam, use_diff_decoder, use_fusion=False, use_uncertainty=False):
+         super().__init__()
+         self.image_encoder = original_sam.image_encoder
+@@ -36,8 +40,9 @@
+         if use_uncertainty:
+             print("Using UncertaintyModule for uncertainty estimation")
+             self.uncertainty = UncertaintyModule()
+-    
+-    def forward(self, image_embeddings, llava_features, sparse_prompt_embeddings, dense_prompt_embeddings, ds_name=None):
++
++    def forward(self, image_embeddings, llava_features, sparse_prompt_embeddings,
++                dense_prompt_embeddings, ds_name=None):
+         if self.use_fusion:
+             fused_embeddings = self.fusion(image_embeddings, llava_features)
+         else:
+@@ -80,24 +85,12 @@
+             self.initialize_ivlm_modules(self.config)
+ 
+     def initialize_ivlm_modules(self, config):
+-        # SAM
+-        original_sam = build_sam_vit_h(self.vision_pretrained)
+-        self.visual_model = ModifiedSAM(original_sam, 
+-                                        self.use_diff_decoder, 
+-                                        use_fusion=self.use_fusion, 
+-                                        use_uncertainty=self.use_uncertainty)
+-        
+-        # Freeze parameters of the visual model
+-        for param in self.visual_model.parameters():
+-            param.requires_grad = False
+-
+-        # If training the mask decoder, unfreeze its parameters
+-        if config.train_mask_decoder:
+-            self.visual_model.mask_decoder.train()
+-            for param in self.visual_model.mask_decoder.parameters():
+-                param.requires_grad = True
++        # SAM is NOT created or stored here anymore.
++        # It is built independently in run_demo.py and injected via
++        # InteractVLMForCausalLM.set_sam().  This means model.cuda() /
++        # model.bfloat16() will never see SAM weights at all.
+ 
+-        # Projection layer
++        # Projection layer only.
+         in_dim = config.hidden_size
+         out_dim = config.out_dim
+         text_fc = [
+@@ -112,15 +105,22 @@
+             param.requires_grad = True
+ 
+     def initialize_separate_decoders(self):
+-        self.visual_model.human_mask_decoder = copy.deepcopy(self.visual_model.mask_decoder)
+-        self.visual_model.object_mask_decoder = copy.deepcopy(self.visual_model.mask_decoder)
+-        self.visual_model.human_mask_decoder.train()
+-        self.visual_model.object_mask_decoder.train()
+-        for param in self.visual_model.human_mask_decoder.parameters():
++        """Called after set_sam() if using separate human/object decoders."""
++        sam = self._sam
++        sam.human_mask_decoder = copy.deepcopy(sam.mask_decoder)
++        sam.object_mask_decoder = copy.deepcopy(sam.mask_decoder)
++        sam.human_mask_decoder.train()
++        sam.object_mask_decoder.train()
++        for param in sam.human_mask_decoder.parameters():
+             param.requires_grad = True
+-        for param in self.visual_model.object_mask_decoder.parameters():
++        for param in sam.object_mask_decoder.parameters():
+             param.requires_grad = True
+ 
++    @property
++    def visual_model(self):
++        """Returns the SAM instance injected by set_sam()."""
++        return self._sam
++
+ 
+ class InteractVLMModel(InteractVLMMetaModel, LlavaLlamaModel):
+     def __init__(self, config, **kwargs):
+@@ -140,7 +140,6 @@
+     def __init__(self, config, **kwargs):
+ 
+         train_from_LISA = kwargs.pop("train_from_LISA", False)
+-        # TODO: there is might be some bug for training from LLAVA, introduce after mask size commit
+         train_from_LLAVA = kwargs.pop("train_from_LLAVA", False)
+ 
+         if train_from_LISA or train_from_LLAVA:
+@@ -165,10 +164,10 @@
+ 
+             self.ce_loss_weight = kwargs.pop("ce_loss_weight", None)
+             self.dice_loss_weight = kwargs.pop("dice_loss_weight", None)
+-            self.dice_loss_scale =  kwargs.pop("dice_loss_scale", None)
++            self.dice_loss_scale = kwargs.pop("dice_loss_scale", None)
+             self.bce_loss_weight = kwargs.pop("bce_loss_weight", None)
+             self.bce_loss_alpha = kwargs.pop("bce_loss_alpha", None)
+-            
++
+         else:
+             config.mm_vision_tower = config.vision_tower
+             oC_sam_view_type_inf = kwargs.pop("oC_sam_view_type", None)
+@@ -206,7 +205,10 @@
+         print(f'config type {type(config)}')
+         self.cam_encoder_type = config.cam_encoder_type
+ 
+-        self.human_3d_contact_predictor, self.object_3d_afford_predictor, self.object_3d_contact_predictor = None, None, None
++        self.human_3d_contact_predictor = None
++        self.object_3d_afford_predictor = None
++        self.object_3d_contact_predictor = None
++
+         print(f'Model configs: {config}')
+         print(f'Adding extra modules for InteractVLM')
+         if self.base_token_type in ['Gen-Hu-Obj', 'Gen-Int']:
+@@ -248,49 +250,116 @@
+ 
+         self.post_init()
+ 
++    def set_sam(self, sam: ModifiedSAM):
++        """
++        Inject the SAM model after the LLM has been loaded and moved to GPU.
++        SAM lives entirely outside the nn.Module tree — PyTorch never sees it.
++        """
++        # Store as plain Python attribute, bypassing nn.Module.__setattr__.
++        object.__setattr__(self.model, '_sam', sam)
++
++    # ------------------------------------------------------------------
++    # Inference helpers
++    # ------------------------------------------------------------------
++
+     def get_visual_embs(self, pixel_values: torch.FloatTensor):
++        """
++        Run SAM image encoder on CPU.
++        pixel_values may be on GPU; each view is moved to CPU before encoding.
++        Returns a CPU float32 tensor [B, C, H, W].
++        """
++        sam = self.model.visual_model
++        sam.image_encoder.eval()
+         with torch.no_grad():
+-            image_embeddings_list = []
++            embeddings = []
+             for i in range(pixel_values.shape[0]):
+-                torch.cuda.empty_cache()
+-                image_embeddings = self.model.visual_model.image_encoder(pixel_values[i])
+-                image_embeddings_list.append(image_embeddings)
++                pv_cpu = pixel_values[i].cpu().float()
++                emb = sam.image_encoder(pv_cpu)
++                embeddings.append(emb.cpu())
++                del pv_cpu, emb
++        return torch.stack(embeddings, dim=0)  # CPU
++
++    def _sam_decoder_pass(self, image_embeddings_cpu, pred_embeddings, tokens,
++                          cam_params, llava_features, resize_list, original_sizes,
++                          ds_name_list, use_uncertainty):
++        """
++        Run SAM prompt encoder + mask decoder on GPU.
++        Image embeddings are streamed from CPU to GPU one sample at a time.
++        """
++        sam = self.model.visual_model
++        pred_masks, uncertainty_maps = [], []
++
++        for i in range(len(pred_embeddings)):
++            pred_emb = pred_embeddings[i].unsqueeze(1)
++            if self.multiview_channels > 1:
++                pred_emb = pred_emb.repeat(1, self.multiview_channels, 1)
++            processed_embedding = self.process_embeddings(pred_emb, cam_params[i], tokens[i])
++
++            sparse_embeddings, dense_embeddings = sam.prompt_encoder(
++                points=None, boxes=None, masks=None,
++                text_embeds=processed_embedding,
++            )
++            sparse_embeddings = sparse_embeddings.to(processed_embedding.dtype)
++
++            image_emb_i = image_embeddings_cpu[i].to(
++                device=pred_emb.device, dtype=pred_emb.dtype
++            )
++
++            low_res_masks, _ = sam(
++                image_embeddings=image_emb_i,
++                llava_features=llava_features[i].unsqueeze(0) if self.use_fusion else None,
++                sparse_prompt_embeddings=sparse_embeddings,
++                dense_prompt_embeddings=dense_embeddings,
++                ds_name=ds_name_list[i],
++            )
++
++            pred_mask = sam.postprocess_masks(
++                low_res_masks,
++                input_size=resize_list[i],
++                original_size=original_sizes[i],
++            )
++            pred_masks.append(pred_mask[:, 0])
++
++            if use_uncertainty:
++                uncertainty_map = sam.uncertainty(image_emb_i.unsqueeze(0))
++                uncertainty_map = F.interpolate(
++                    uncertainty_map, size=original_sizes[i],
++                    mode='bilinear', align_corners=False
++                )
++                uncertainty_maps.append(uncertainty_map.squeeze(0))
++
++            del image_emb_i
+             torch.cuda.empty_cache()
+-            image_embeddings = torch.stack(image_embeddings_list, dim=0)
+ 
+-        return image_embeddings
++        return pred_masks, uncertainty_maps
+ 
+     def forward(self, **kwargs):
+         if "past_key_values" in kwargs:
+             return super().forward(**kwargs)
+         return self.model_forward(**kwargs)
+-    
+-    def process_embeddings(self, embedding, cam_params, token):
+ 
+-        # Make the llava embeding view aware
++    def process_embeddings(self, embedding, cam_params, token):
+         if self.multiview_cam_cond:
+             if self.cam_encoder_type == 'simple':
+                 view_embedding = self.cam_pose_encoder(cam_params)
+-                embedding += view_embedding # Add camera pose embedding
+-            elif self.cam_encoder_type == 'view_index' or self.cam_encoder_type == 'vi_v1':
++                embedding += view_embedding
++            elif self.cam_encoder_type in ('view_index', 'vi_v1'):
+                 view_encodings = []
+                 for view_idx in range(self.multiview_channels):
+                     view_enc = self.cam_pose_encoder(cam_params[[view_idx]], view_idx)
+                     view_encodings.append(view_enc)
+-                view_encodings = torch.stack(view_encodings, dim=1)  # [B, V, D]
+-                # Combine LLaVA embeddings with view-specific information
++                view_encodings = torch.stack(view_encodings, dim=1)
+                 embedding = embedding * view_encodings
+ 
+         if self.base_token_type == 'Gen':
+             return embedding
+-        
+         if token == self.hseg_token_idx:
+             human_emb, _ = self.attention_splitter(embedding)
+             return human_emb
+         elif token == self.oseg_token_idx:
+             _, object_emb = self.attention_splitter(embedding)
+             return object_emb
+-        else:  # general segmentation
++        else:
+             return embedding
+ 
+     def model_forward(
+@@ -311,15 +380,13 @@
+         inference: bool = False,
+         **kwargs,
+     ):
+-        # images: [B, MultiView, 3, H, W]
+-        image_embeddings = self.get_visual_embs(images)
+-        batch_size = image_embeddings.shape[0]
++        # STEP 1: SAM encoder on CPU.
++        image_embeddings_cpu = self.get_visual_embs(images)
++        batch_size = image_embeddings_cpu.shape[0]
+         assert batch_size == len(offset) - 1
+ 
+         seg_token_mask = torch.zeros_like(input_ids, dtype=torch.bool, device=input_ids.device)
+-
+         seg_mask = (input_ids == self.seg_token_idx)
+-
+         if self.base_token_type in ['Gen-Hu-Obj', 'Gen-Int']:
+             hseg_mask = (input_ids == self.hseg_token_idx)
+             oseg_mask = (input_ids == self.oseg_token_idx)
+@@ -327,43 +394,34 @@
+         else:
+             seg_token_mask = seg_mask
+ 
+-        # Remove the first column (corresponding to the image token)
+         seg_token_mask = seg_token_mask[:, 1:]
+-
+         seg_token_mask = torch.cat([
+             seg_token_mask,
+             torch.zeros((seg_token_mask.shape[0], 1)).bool().cuda(),
+         ], dim=1)
+-        # hack for IMAGE_TOKEN_INDEX (we suppose that there is only one image, and it is in the front)
+         seg_token_mask = torch.cat([
+             torch.zeros((seg_token_mask.shape[0], self.img_emb_len)).bool().cuda(),
+             seg_token_mask
+         ], dim=1)
+ 
++        # STEP 2: LLM forward.
+         if inference:
+-            n_batch = 1
+             length = input_ids.shape[0]
+             assert images_clip.shape[0] == 1
+             images_clip_extend = images_clip.expand(length, -1, -1, -1).contiguous()
+-
+             output_hidden_states = []
+-            for i in range(n_batch):
+-                start_i, end_i = i * length, min((i + 1) * length, input_ids.shape[0])
++            for i in range(1):
++                start_i, end_i = 0, length
+                 output_i = super().forward(
+-                    images=images_clip_extend[: end_i - start_i],
++                    images=images_clip_extend[:end_i - start_i],
+                     attention_mask=attention_masks[start_i:end_i],
+                     input_ids=input_ids[start_i:end_i],
+                     output_hidden_states=True,
+                 )
+                 output_hidden_states.append(output_i.hidden_states)
+                 torch.cuda.empty_cache()
+-
+-            output_hidden_states_list = []
+-            output_hidden_states_level = torch.cat(output_hidden_states, dim=0)
+-            output_hidden_states_list.append(output_hidden_states_level)
+-            output_hidden_states = output_hidden_states_list
++            output_hidden_states = [torch.cat(output_hidden_states, dim=0)]
+             output = None
+-
+         else:
+             images_clip_list = []
+             for i in range(len(offset) - 1):
+@@ -371,7 +429,6 @@
+                 images_clip_i = images_clip[i].unsqueeze(0).expand(end_i - start_i, -1, -1, -1).contiguous()
+                 images_clip_list.append(images_clip_i)
+             images_clip = torch.cat(images_clip_list, dim=0)
+-
+             output = super().forward(
+                 images=images_clip,
+                 attention_mask=attention_masks,
+@@ -384,10 +441,9 @@
+         hidden_states = []
+         assert len(self.model.text_hidden_fcs) == 1
+         hidden_states.append(self.model.text_hidden_fcs[0](output_hidden_states[-1]))
+-
+         last_hidden_state = torch.stack(hidden_states, dim=-1).sum(dim=-1)
+         pred_embeddings = last_hidden_state[seg_token_mask]
+-        seg_token_counts = seg_token_mask.int().sum(-1)  # [bs, ]
++        seg_token_counts = seg_token_mask.int().sum(-1)
+ 
+         seg_token_offset = seg_token_counts.cumsum(-1)
+         seg_token_offset = torch.cat([torch.zeros(1).long().cuda(), seg_token_offset], dim=0)
+@@ -399,9 +455,7 @@
+             start_i, end_i = seg_token_offset[i], seg_token_offset[i + 1]
+             pred_embeddings_.append(pred_embeddings[start_i:end_i])
+             seg_indices = seg_token_mask[i].nonzero().squeeze(-1)
+-            # Adjust indices to account for the image token and the fact that we started from input_ids[:, 1:]
+             adjusted_indices = seg_indices - self.img_emb_len + 1
+-            # Filter out non-positive indices (which would correspond to the image token or the padding)
+             valid_indices = adjusted_indices[adjusted_indices > 0]
+             if valid_indices.numel() > 0:
+                 tokens.append(input_ids[i, valid_indices[0]].cpu().item())
+@@ -409,103 +463,52 @@
+                 tokens.append(None)
+         pred_embeddings = pred_embeddings_
+ 
+-        multimask_output = False
+-        pred_masks, gt_masks, uncertainty_maps = [], [], []
+         llava_features = output_hidden_states[-1] if self.use_fusion else None
+ 
+-        for i in range(len(pred_embeddings)):
+-            pred_emb = pred_embeddings[i].unsqueeze(1)
+-            if self.multiview_channels > 1:
+-                pred_emb = pred_emb.repeat(1, self.multiview_channels, 1)
+-            processed_embedding = self.process_embeddings(pred_emb, cam_params[i], tokens[i])
+-            sparse_embeddings, dense_embeddings = self.model.visual_model.prompt_encoder(
+-                points=None,
+-                boxes=None,
+-                masks=None,
+-                text_embeds=processed_embedding,
+-            )
+-            sparse_embeddings = sparse_embeddings.to(processed_embedding.dtype)
+-            
+-            low_res_masks, iou_predictions = self.model.visual_model(
+-                image_embeddings=image_embeddings[i],
+-                llava_features=llava_features[i].unsqueeze(0) if self.use_fusion else None,
+-                sparse_prompt_embeddings=sparse_embeddings,
+-                dense_prompt_embeddings=dense_embeddings,
+-                ds_name=ds_name_list[i],
+-            )
+-            
+-            pred_mask = self.model.visual_model.postprocess_masks(
+-                low_res_masks,
+-                input_size=resize_list[i],
+-                original_size=label_list[i].shape,
+-            )
+-            pred_masks.append(pred_mask[:, 0])
+-            gt_masks.append(masks_list[i][:, 0])
+-
+-            if self.use_uncertainty:
+-                uncertainty_map = self.model.visual_model.uncertainty(image_embeddings[i])
+-                uncertainty_map = F.interpolate(uncertainty_map, size=label_list[i].shape[-2:], mode='bilinear', align_corners=False)
+-                uncertainty_maps.append(uncertainty_map.squeeze(0))
++        # STEP 3: SAM decoder on GPU.
++        label_shapes = [lbl.shape for lbl in label_list]
++        pred_masks, uncertainty_maps = self._sam_decoder_pass(
++            image_embeddings_cpu, pred_embeddings, tokens,
++            cam_params, llava_features, resize_list, label_shapes,
++            ds_name_list, self.use_uncertainty,
++        )
++        gt_masks = [masks_list[i][:, 0] for i in range(len(pred_masks))]
+ 
+         model_output = output
+-        
+-        # Apply sigmoid to the predicted masks if the view type is HM for objects
+         for idx, ds_name in enumerate(ds_name_list):
+             if 'oafford' in ds_name and 'HM' in self.oC_sam_view_type:
+                 valid_mask = gt_masks[idx] != IGNORE_LABEL
+                 pred_masks[idx][valid_mask] = pred_masks[idx][valid_mask].sigmoid()
+ 
+         if inference:
+-            result = {
+-                "gt_masks": gt_masks,
+-                "pred_masks": pred_masks,
+-            }
++            result = {"gt_masks": gt_masks, "pred_masks": pred_masks}
+             if self.hC_loss_weight > 0:
+-                pred_human_3d_contacts = self.human_3d_contact_predictor(pred_masks, ds_name_list)
+-                result["pred_human_3d_contact"] = pred_human_3d_contacts
++                result["pred_human_3d_contact"] = self.human_3d_contact_predictor(pred_masks, ds_name_list)
+             if self.oC_loss_weight > 0:
+-                pred_object_3d_contacts = self.object_3d_contact_predictor(pred_masks, ds_name_list, mask_paths_list)
+-                result["pred_object_3d_contact"] = pred_object_3d_contacts
+-                pred_object_3d_afford = self.object_3d_afford_predictor(pred_masks, ds_name_list, mask_paths_list)
+-                result["pred_object_3d_afford"] = pred_object_3d_afford
++                result["pred_object_3d_contact"] = self.object_3d_contact_predictor(pred_masks, ds_name_list, mask_paths_list)
++                result["pred_object_3d_afford"] = self.object_3d_afford_predictor(pred_masks, ds_name_list, mask_paths_list)
+             if self.use_uncertainty:
+                 result["uncertainty_maps"] = uncertainty_maps
+-
+             return result
+ 
+-        output = model_output.logits
+-        ce_loss = model_output.loss
+-        ce_loss = ce_loss * self.ce_loss_weight
+-
++        ce_loss = model_output.loss * self.ce_loss_weight
+         combined_loss, mask_bce_loss, mask_dice_loss, mask_l2_loss, hC_loss, oA_loss, oC_loss, uncertainty_loss = \
+             self.combined_loss_fn(
+-                pred_masks,
+-                gt_masks,
+-                gt_contact_3d_list,
+-                mask_paths_list,
+-                ds_name_list,
++                pred_masks, gt_masks, gt_contact_3d_list,
++                mask_paths_list, ds_name_list,
+                 uncertainty_maps if self.use_uncertainty else None,
+             )
+-        mask_loss = mask_bce_loss + mask_dice_loss + mask_l2_loss + uncertainty_loss 
++        mask_loss = mask_bce_loss + mask_dice_loss + mask_l2_loss + uncertainty_loss
+         loss = ce_loss + combined_loss
+ 
+-        results = {
+-            "loss": loss,
+-            "ce_loss": ce_loss,
+-            "mask_bce_loss": mask_bce_loss,
+-            "mask_dice_loss": mask_dice_loss,
+-            "mask_l2_loss": mask_l2_loss,
+-            "mask_loss": mask_loss,
+-            "hC_loss": hC_loss,
+-            "oA_loss": oA_loss,
+-            "oC_loss": oC_loss,
+-            "pred_masks": pred_masks,
+-            "gt_masks": gt_masks,
++        return {
++            "loss": loss, "ce_loss": ce_loss,
++            "mask_bce_loss": mask_bce_loss, "mask_dice_loss": mask_dice_loss,
++            "mask_l2_loss": mask_l2_loss, "mask_loss": mask_loss,
++            "hC_loss": hC_loss, "oA_loss": oA_loss, "oC_loss": oC_loss,
++            "pred_masks": pred_masks, "gt_masks": gt_masks,
++            **({"uncertainty_maps": uncertainty_maps} if self.use_uncertainty else {}),
+         }
+-        if self.use_uncertainty:
+-            results["uncertainty_maps"] = uncertainty_maps
+-
+-        return results
+ 
+     def evaluate(
+         self,
+@@ -521,6 +524,10 @@
+         tokenizer=None,
+     ):
+         with torch.no_grad():
++            # STEP 1: SAM image encoder — runs entirely on CPU.
++            image_embeddings_cpu = self.get_visual_embs(images)
++
++            # STEP 2: LLM generation — SAM never on GPU during this step.
+             outputs = self.generate(
+                 images=images_clip,
+                 input_ids=input_ids,
+@@ -534,7 +541,6 @@
+ 
+             seg_token_mask = torch.zeros_like(output_ids, dtype=torch.bool, device=output_ids.device)
+             seg_mask = (output_ids == self.seg_token_idx)
+-            
+             if self.base_token_type in ['Gen-Hu-Obj', 'Gen-Int']:
+                 hseg_mask = (output_ids == self.hseg_token_idx)
+                 oseg_mask = (output_ids == self.oseg_token_idx)
+@@ -551,15 +557,12 @@
+             hidden_states = []
+             assert len(self.model.text_hidden_fcs) == 1
+             hidden_states.append(self.model.text_hidden_fcs[0](output_hidden_states))
+-
+             last_hidden_state = torch.stack(hidden_states, dim=-1).sum(dim=-1)
+             pred_embeddings = last_hidden_state[seg_token_mask]
+ 
+             seg_token_counts = seg_token_mask.int().sum(-1)
+             seg_token_offset = seg_token_counts.cumsum(-1)
+-            seg_token_offset = torch.cat(
+-                [torch.zeros(1).long().cuda(), seg_token_offset], dim=0
+-            )
++            seg_token_offset = torch.cat([torch.zeros(1).long().cuda(), seg_token_offset], dim=0)
+ 
+             pred_embeddings_ = []
+             tokens = []
+@@ -575,57 +578,25 @@
+                     tokens.append(None)
+             pred_embeddings = pred_embeddings_
+ 
+-            image_embeddings = self.get_visual_embs(images)
+-
+-            multimask_output = False
+-            pred_masks = []
+-            uncertainty_maps = []
+             llava_features = output_hidden_states[-1] if self.use_fusion else None
+ 
+-            for i in range(len(pred_embeddings)):
+-                pred_emb = pred_embeddings[i].unsqueeze(1)
+-                if self.multiview_channels > 1:
+-                    pred_emb = pred_emb.repeat(1, self.multiview_channels, 1)
+-                processed_embedding = self.process_embeddings(pred_emb, cam_params[i], tokens[i])
+-                sparse_embeddings, dense_embeddings = self.model.visual_model.prompt_encoder(
+-                    points=None,
+-                    boxes=None,
+-                    masks=None,
+-                    text_embeds=processed_embedding,
+-                )
+-
+-                sparse_embeddings = sparse_embeddings.to(processed_embedding.dtype)
+-                
+-                low_res_masks, _ = self.model.visual_model(
+-                    image_embeddings=image_embeddings[i],
+-                    llava_features=llava_features[i].unsqueeze(0) if self.use_fusion else None,
+-                    sparse_prompt_embeddings=sparse_embeddings,
+-                    dense_prompt_embeddings=dense_embeddings,
+-                    ds_name=contact_type,
+-                )
+-                
+-                pred_mask = self.model.visual_model.postprocess_masks(
+-                    low_res_masks,
+-                    input_size=resize_list[i],
+-                    original_size=original_size_list[i],
+-                )
+-                pred_masks.append(pred_mask[:, 0])
++            # STEP 3: SAM decoder — prompt encoder + mask decoder on GPU,
++            # image embeddings streamed from CPU one at a time.
++            pred_masks, uncertainty_maps = self._sam_decoder_pass(
++                image_embeddings_cpu, pred_embeddings, tokens,
++                cam_params, llava_features, resize_list, original_size_list,
++                [contact_type] * len(pred_embeddings),
++                self.use_uncertainty,
++            )
+ 
+-                if self.use_uncertainty:
+-                    uncertainty_map = self.model.visual_model.uncertainty(image_embeddings[i].unsqueeze(0))
+-                    uncertainty_map = F.interpolate(uncertainty_map, size=original_size_list[i], mode='bilinear', align_corners=False)
+-                    uncertainty_maps.append(uncertainty_map.squeeze(0))
+-        
+         pred_contact_3d = None
+-
+         if pred_masks[0].shape[0] > 0:
+             if self.hC_loss_weight > 0 and 'hcontact' in contact_type:
+                 pred_contact_3d = self.human_3d_contact_predictor(pred_masks)
+-            # Irrespective of the object contact type trained, during inference object mesh is used, hence object mesh 
+-            # predictor is used for object contact prediction
+-            elif self.oC_loss_weight > 0 and 'ocontact' in contact_type or 'oafford' in contact_type:
+-                ds_names = ['ocontact']
+-                pred_contact_3d = self.object_3d_contact_predictor(pred_masks, ds_names=ds_names, lift2d_dict_path=lift2d_dict_path)
++            elif self.oC_loss_weight > 0 and ('ocontact' in contact_type or 'oafford' in contact_type):
++                pred_contact_3d = self.object_3d_contact_predictor(
++                    pred_masks, ds_names=['ocontact'], lift2d_dict_path=lift2d_dict_path
++                )
+ 
+         result = {
+             "output_ids": output_ids,
+@@ -634,5 +605,4 @@
+         }
+         if self.use_uncertainty:
+             result["uncertainty_maps"] = uncertainty_maps
+-
+         return result
+\ No newline at end of file
+--- a/run_demo.py
++++ b/run_demo.py
+@@ -12,9 +12,10 @@
+ import torch.nn.functional as F
+ from transformers import AutoTokenizer, BitsAndBytesConfig, CLIPImageProcessor
+ 
+-from model.InteractVLM import InteractVLMForCausalLM
++from model.InteractVLM import InteractVLMForCausalLM, ModifiedSAM
+ from model.llava import conversation as conversation_lib
+ from model.llava.mm_utils import tokenizer_image_token
++from model.segment_anything import build_sam_vit_h
+ from model.segment_anything.utils.transforms import ResizeLongestSide
+ from utils.utils import (DEFAULT_IM_END_TOKEN, DEFAULT_IM_START_TOKEN,
+                          DEFAULT_IMAGE_TOKEN, IMAGE_TOKEN_INDEX)
+@@ -26,39 +27,25 @@
+ )
+ from datasets.base_contact_dataset import normalize_cam_params
+ from preprocess_data.constants import HUMAN_VIEW_DICT, OBJS_VIEW_DICT, SMPL_TO_SMPLX_MAPPING
+-
++import time
+ 
+ def parse_args(args):
+     parser = argparse.ArgumentParser(description="InteractVLM chat")
+     parser.add_argument("--version", default="xinlai/LISA-13B-llama2-v1")
+-    parser.add_argument("--contact_type", default="hcontact", type=str, 
+-                        help="Type of contact prediction: 'hcontact' for 3D human contact, 'h2dcontact' for 2D human contact, 'ocontact'/'oafford' for object contact")
++    parser.add_argument("--contact_type", default="hcontact", type=str)
+     parser.add_argument("--img_folder", default="", type=str)
+-    parser.add_argument("--input_mode", default="folder", type=str, choices=["folder", "file"],
+-                        help="Input mode: 'folder' for folder-based samples, 'file' for file-based samples (human contact only)")
+-    parser.add_argument(
+-        "--precision",
+-        default="bf16",
+-        type=str,
+-        choices=["fp32", "bf16", "fp16"],
+-        help="precision for inference",
+-    )
+-    parser.add_argument("--image_size", default=1024, type=int, help="image size")
++    parser.add_argument("--input_mode", default="folder", type=str, choices=["folder", "file"])
++    parser.add_argument("--precision", default="bf16", type=str, choices=["fp32", "bf16", "fp16"])
++    parser.add_argument("--image_size", default=1024, type=int)
+     parser.add_argument("--model_max_length", default=512, type=int)
+     parser.add_argument("--lora_r", default=8, type=int)
+-    parser.add_argument(
+-        "--vision-tower", default="openai/clip-vit-large-patch14", type=str
+-    )
+-    parser.add_argument("--local-rank", default=0, type=int, help="node rank")
++    parser.add_argument("--vision-tower", default="openai/clip-vit-large-patch14", type=str)
++    parser.add_argument("--local-rank", default=0, type=int)
+     parser.add_argument("--load_in_8bit", action="store_true", default=False)
+     parser.add_argument("--load_in_4bit", action="store_true", default=False)
+     parser.add_argument("--use_mm_start_end", action="store_true", default=True)
+-    parser.add_argument(
+-        "--conv_type",
+-        default="llava_v1",
+-        type=str,
+-        choices=["llava_v1", "llava_llama_2"],
+-    )
++    parser.add_argument("--conv_type", default="llava_v1", type=str,
++                        choices=["llava_v1", "llava_llama_2"])
+     return parser.parse_args(args)
+ 
+ 
+@@ -68,22 +55,81 @@
+     pixel_std=torch.Tensor([58.395, 57.12, 57.375]).view(-1, 1, 1),
+     img_size=1024,
+ ) -> torch.Tensor:
+-    """Normalize pixel values and pad to a square input."""
+-    # Normalize colors
+     x = (x - pixel_mean) / pixel_std
+-    # Pad
+     h, w = x.shape[-2:]
+-    padh = img_size - h
+-    padw = img_size - w
+-    x = F.pad(x, (0, padw, 0, padh))
++    x = F.pad(x, (0, img_size - w, 0, img_size - h))
+     return x
+ 
+ 
++def load_sam_from_checkpoint(model_path: str, config) -> ModifiedSAM:
++    """
++    Build a fresh SAM (ViT-H) on CPU, then load only the visual_model weights
++    from the InteractVLM checkpoint shards.  The result is a standalone
++    ModifiedSAM that lives entirely in CPU RAM — completely independent of the
++    LLM and its accelerate dispatch hooks.
++    """
++    import os, glob
++    from safetensors.torch import load_file as sf_load
++
++    use_diff_decoder = 'DifDe' in config.token_type
++    use_fusion       = config.use_fusion
++    use_uncertainty  = config.use_uncertainty
++
++    print('[SAM] Building SAM ViT-H on CPU...')
++    # vision_pretrained path is stored in config or defaults to None (random init).
++    vision_pretrained = getattr(config, 'vision_pretrained', None)
++    original_sam = build_sam_vit_h(vision_pretrained)
++    sam = ModifiedSAM(original_sam, use_diff_decoder,
++                      use_fusion=use_fusion, use_uncertainty=use_uncertainty)
++    sam.eval()
++    for p in sam.parameters():
++        p.requires_grad = False
++
++    # ------------------------------------------------------------------
++    # Load checkpoint weights for visual_model only.
++    # Supports both safetensors shards and .bin shards.
++    # ------------------------------------------------------------------
++    PREFIX = 'model.visual_model.'
++    sam_sd = {}
++
++    shard_files = sorted(glob.glob(os.path.join(model_path, '*.safetensors')))
++    if not shard_files:
++        shard_files = sorted(glob.glob(os.path.join(model_path, 'pytorch_model*.bin')))
++
++    if not shard_files:
++        print('[SAM] Warning: no checkpoint shards found — using build_sam_vit_h weights only.')
++        return sam
++
++    print(f'[SAM] Scanning {len(shard_files)} shard(s) for visual_model weights...')
++    for shard_path in shard_files:
++        if shard_path.endswith('.safetensors'):
++            shard = sf_load(shard_path, device='cpu')
++        else:
++            shard = torch.load(shard_path, map_location='cpu')
++
++        for k, v in shard.items():
++            if k.startswith(PREFIX):
++                sam_sd[k[len(PREFIX):]] = v   # strip prefix, keep on CPU
++
++        del shard  # free RAM immediately
++
++    if sam_sd:
++        missing, unexpected = sam.load_state_dict(sam_sd, strict=False)
++        print(f'[SAM] Loaded {len(sam_sd)} tensors from checkpoint.')
++        if missing:
++            print(f'[SAM] Missing  keys ({len(missing)}): {missing[:3]} ...')
++        if unexpected:
++            print(f'[SAM] Unexpected keys ({len(unexpected)}): {unexpected[:3]} ...')
++    else:
++        print('[SAM] No visual_model keys found in checkpoint shards.')
++
++    return sam
++
++
+ def main(args):
+     args = parse_args(args)
+     img_folder = args.img_folder
+ 
+-    # Create model
+     tokenizer = AutoTokenizer.from_pretrained(
+         args.version,
+         cache_dir=None,
+@@ -102,35 +148,44 @@
+     elif args.precision == "fp16":
+         torch_dtype = torch.half
+ 
++    # Modules that must NOT be quantised:
++    #   mm_projector: CLIP->LLM projection; shape-sensitive, breaks under 4/8-bit
++    #   vision_tower: CLIP image encoder
++    #   lm_head: output projection
++    # NOTE: visual_model (SAM) is no longer in the module tree at all.
++    _skip_modules = ["mm_projector", "vision_tower", "lm_head"]
++
+     kwargs = {"torch_dtype": torch_dtype}
+     if args.load_in_4bit:
+-        kwargs.update(
+-            {
+-                "torch_dtype": torch.half,
+-                "load_in_4bit": True,
+-                "quantization_config": BitsAndBytesConfig(
+-                    load_in_4bit=True,
+-                    bnb_4bit_compute_dtype=torch.float16,
+-                    bnb_4bit_use_double_quant=True,
+-                    bnb_4bit_quant_type="nf4",
+-                    llm_int8_skip_modules=["visual_model"],
+-                ),
+-            }
+-        )
++        kwargs.update({
++            "torch_dtype": torch.bfloat16,
++            "load_in_4bit": True,
++            "quantization_config": BitsAndBytesConfig(
++                load_in_4bit=True,
++                bnb_4bit_compute_dtype=torch.bfloat16,
++                bnb_4bit_use_double_quant=True,
++                bnb_4bit_quant_type="nf4",
++                llm_int8_skip_modules=_skip_modules,
++            ),
++        })
+     elif args.load_in_8bit:
+-        kwargs.update(
+-            {
+-                "torch_dtype": torch.half,
+-                "quantization_config": BitsAndBytesConfig(
+-                    llm_int8_skip_modules=["visual_model"],
+-                    load_in_8bit=True,
+-                ),
+-            }
+-        )
+-    
+-    kwargs.update({"train_from_LISA": False})
+-    kwargs.update({"train_from_LLAVA": False})
+-
++        kwargs.update({
++            "torch_dtype": torch.half,
++            "quantization_config": BitsAndBytesConfig(
++                load_in_8bit=True,
++                llm_int8_skip_modules=_skip_modules,
++            ),
++        })
++
++    kwargs.update({"train_from_LISA": False, "train_from_LLAVA": False})
++
++    # ------------------------------------------------------------------
++    # STEP 1 — Load LLM (no SAM inside).
++    # Because InteractVLMMetaModel.initialize_ivlm_modules() no longer
++    # creates visual_model, the checkpoint's model.visual_model.* keys
++    # will appear as unexpected — that is expected and harmless.
++    # ------------------------------------------------------------------
++    print('[Main] Loading LLM checkpoint...')
+     model = InteractVLMForCausalLM.from_pretrained(
+         args.version, low_cpu_mem_usage=True, vision_tower=args.vision_tower, **kwargs
+     )
+@@ -139,25 +194,23 @@
+     model.config.bos_token_id = tokenizer.bos_token_id
+     model.config.pad_token_id = tokenizer.pad_token_id
+ 
+-
+     model.get_model().initialize_vision_modules(model.get_model().config)
+     vision_tower = model.get_model().get_vision_tower()
+     vision_tower.to(dtype=torch_dtype)
+ 
++    # ------------------------------------------------------------------
++    # STEP 2 — Move LLM + CLIP to GPU.
++    # SAM is not in the module tree, so this is safe.
++    # ------------------------------------------------------------------
+     if args.precision == "bf16":
+         model = model.bfloat16().cuda()
+-    elif (
+-        args.precision == "fp16" and (not args.load_in_4bit) and (not args.load_in_8bit)
+-    ):
++    elif args.precision == "fp16" and (not args.load_in_4bit) and (not args.load_in_8bit):
+         vision_tower = model.get_model().get_vision_tower()
+         model.model.vision_tower = None
+         import deepspeed
+-
+         model_engine = deepspeed.init_inference(
+-            model=model,
+-            dtype=torch.half,
+-            replace_with_kernel_inject=True,
+-            replace_method="auto",
++            model=model, dtype=torch.half,
++            replace_with_kernel_inject=True, replace_method="auto",
+         )
+         model = model_engine.module
+         model.model.vision_tower = vision_tower.half().cuda()
+@@ -167,54 +220,76 @@
+     vision_tower = model.get_model().get_vision_tower()
+     vision_tower.to(device=args.local_rank)
+ 
++    print(f'[Memory] LLM on GPU: '
++          f'{torch.cuda.memory_allocated() / 1024**3:.2f} GB allocated, '
++          f'{torch.cuda.memory_reserved() / 1024**3:.2f} GB reserved')
++
++    # ------------------------------------------------------------------
++    # STEP 3 — Build SAM independently on CPU, load its weights, inject.
++    # The SAM image encoder stays on CPU forever.
++    # The SAM decoder (prompt_encoder + mask_decoder) is moved to GPU now.
++    # ------------------------------------------------------------------
++    sam = load_sam_from_checkpoint(args.version, model.config)
++
++    # Move only the decoder parts to GPU (they're small, ~100 MB).
++    sam.prompt_encoder.cuda().to(dtype=torch_dtype)
++    sam.mask_decoder.cuda().to(dtype=torch_dtype)
++    if sam.use_diff_decoder:
++        sam.human_mask_decoder.cuda().to(dtype=torch_dtype)
++        sam.object_mask_decoder.cuda().to(dtype=torch_dtype)
++    if sam.use_fusion:
++        sam.fusion.cuda().to(dtype=torch_dtype)
++    if sam.use_uncertainty:
++        sam.uncertainty.cuda().to(dtype=torch_dtype)
++    # image_encoder stays on CPU in float32 (SAM was trained in fp32).
++
++    # Inject into model — stored as plain Python attr, invisible to PyTorch.
++    model.set_sam(sam)
++
++    print(f'[Memory] After SAM decoder on GPU: '
++          f'{torch.cuda.memory_allocated() / 1024**3:.2f} GB allocated, '
++          f'{torch.cuda.memory_reserved() / 1024**3:.2f} GB reserved')
++
+     clip_image_processor = CLIPImageProcessor.from_pretrained(model.config.vision_tower)
+     transform = ResizeLongestSide(args.image_size)
+-
+     model.eval()
+ 
+-    camera_params_humans, camera_params_objects = None, None
+-
++    # ------------------------------------------------------------------
++    # Input preparation (unchanged from original)
++    # ------------------------------------------------------------------
+     llava_image_paths, sam_image_paths, overlay_sam_paths, lift2d_dict_paths = [], [], [], []
+-    
+-    # Handle different input modes
++
+     if args.input_mode == "folder":
+-        # Folder-based: each sample in its own folder
+         for img_sample_folder in sorted(os.listdir(img_folder)):
+             folder_path = os.path.join(img_folder, img_sample_folder)
+             if os.path.isdir(folder_path):
+                 llava_image_paths.append(os.path.join(folder_path, f'{img_sample_folder}.jpg'))
+     else:
+-        # File-based: all samples as files in a single folder
+         for img_file in sorted(os.listdir(img_folder)):
+             if img_file.lower().endswith(('.jpg', '.jpeg', '.png')) and '__' in img_file:
+                 llava_image_paths.append(os.path.join(img_folder, img_file))
+-    
+-    # Create output directory for file-based mode
++
+     if args.input_mode == "file":
+         global_output_dir = os.path.join(img_folder, 'contact_output')
+         os.makedirs(global_output_dir, exist_ok=True)
+ 
+-
+-    ######################################### Prediciting Object Contact #########################################
++    ######################################### Object Contact #########################################
+     if 'oafford' in args.contact_type or 'ocontact' in args.contact_type:
+-        print(f'-------> Predicting object contact')
+-        
+-        # Object contact always uses folder-based structure
++        print('-------> Predicting object contact')
+         if args.input_mode == "file":
+-            print("Warning: Object contact requires folder-based structure. Switching to folder mode.")
++            print("Warning: switching to folder mode for object contact.")
+             args.input_mode = "folder"
+-            # Re-process image paths for folder mode
+             llava_image_paths = []
+             for img_sample_folder in sorted(os.listdir(img_folder)):
+                 folder_path = os.path.join(img_folder, img_sample_folder)
+                 if os.path.isdir(folder_path):
+                     llava_image_paths.append(os.path.join(folder_path, f'{img_sample_folder}.jpg'))
+-        
++
+         camera_params_objects = OBJS_VIEW_DICT[model.config.oC_sam_view_type]['cam_params']
+         view_names = list(camera_params_objects.keys())
+-        cam_params = [normalize_cam_params(camera_params_objects[view]) for view in view_names]
+-        cam_params = torch.stack(cam_params).unsqueeze(0).cuda()
+-        BASE_PROMPT = ['"What type of affordance does the human-object interaction suggest? Then, segment the area on the {class_name} where the human is making contact.",']
++        cam_params = torch.stack([normalize_cam_params(camera_params_objects[v]) for v in view_names]).unsqueeze(0).cuda()
++        BASE_PROMPT = ['"What type of affordance does the human-object interaction suggest? '
++                       'Then, segment the area on the {class_name} where the human is making contact.",']
+         mask_color = (np.array([1.0, 0.15, 0.10]) * 255).astype(np.uint8)
+ 
+         prompts = []
+@@ -222,88 +297,58 @@
+             for llava_image_path in llava_image_paths:
+                 object_name = llava_image_path.split('/')[-1].split('__')[0].lower()
+                 prompts.append(base_prompt.format(class_name=object_name))
+-                
+-                # Folder-based: sam_inp_objs in same folder as image
+                 sam_base_folder = os.path.dirname(llava_image_path) + '/sam_inp_objs'
+-                
+-                # Check if sam_inp_objs folder exists, if not generate it  
+                 if not os.path.exists(sam_base_folder):
+                     obj_mesh_path = os.path.join(os.path.dirname(llava_image_path), 'object_mesh.obj')
+                     if os.path.exists(obj_mesh_path):
+-                        print(f'sam_inp_objs not found, generating for {os.path.dirname(llava_image_path)}')
+                         generate_sam_inp_objs(obj_mesh_path)
+                     else:
+-                        print(f'Warning: object_mesh.obj not found at {obj_mesh_path}, cannot generate sam_inp_objs')
++                        print(f'Warning: object_mesh.obj not found at {obj_mesh_path}')
+                         continue
+-                
+-                tmp_sam_paths, tmp_overlay_sam_paths = [], []
+-                for view in view_names:
+-                    tmp_sam_paths.append(f'{sam_base_folder}/obj_render_color_{view}.png')
+-                    tmp_overlay_sam_paths.append(f'{sam_base_folder}/obj_render_grey_{view}.png')
+-                sam_image_paths.append(tmp_sam_paths)
+-                overlay_sam_paths.append(tmp_overlay_sam_paths)
++                sam_image_paths.append([f'{sam_base_folder}/obj_render_color_{v}.png' for v in view_names])
++                overlay_sam_paths.append([f'{sam_base_folder}/obj_render_grey_{v}.png' for v in view_names])
+                 lift2d_dict_paths.append(f'{sam_base_folder}/lift2d_dict.pkl')
+ 
+-        assert len(prompts) == len(llava_image_paths) == len(sam_image_paths) == len(lift2d_dict_paths), \
+-            "Number of prompts, llava images and sam images must be same"
++        assert len(prompts) == len(llava_image_paths) == len(sam_image_paths) == len(lift2d_dict_paths)
+ 
+-    ######################################### Prediciting 2D Human Contact #########################################
++    ######################################### 2D Human Contact #########################################
+     elif 'h2dcontact' in args.contact_type:
+-        print(f'-------> Predicting 2D human contact')
+-        cam_params = torch.rand(1, 5).cuda()  # Dummy camera parameters for 2D
++        print('-------> Predicting 2D human contact')
++        cam_params = torch.rand(1, 5).cuda()
+         BASE_PROMPT = ["Segment the area on the human's body that is in direct contact with the {object} in this image."]
+-        mask_color_cyan = (np.array([0.0, 1.0, 1.0]) * 255).astype(np.uint8)  # Cyan
+-        mask_color_red = (np.array([1.0, 0.15, 0.10]) * 255).astype(np.uint8)
+-
+-        prompts = []
+-        for base_prompt in BASE_PROMPT:
+-            for llava_image_path in llava_image_paths:
+-                object_name = llava_image_path.split('/')[-1].split('__')[0].lower()
+-                prompts.append(base_prompt.format(object=object_name))
+-        
++        prompts = [p.format(object=lp.split('/')[-1].split('__')[0].lower())
++                   for p in BASE_PROMPT for lp in llava_image_paths]
+         llava_image_paths = llava_image_paths * len(BASE_PROMPT)
+-        sam_image_paths = [None] * len(llava_image_paths)  # Not used for 2D
+-        overlay_sam_paths = [None] * len(llava_image_paths)  # Not used for 2D
++        sam_image_paths   = [None] * len(llava_image_paths)
++        overlay_sam_paths = [None] * len(llava_image_paths)
+         lift2d_dict_paths = [None] * len(llava_image_paths)
+ 
+-        assert len(prompts) == len(llava_image_paths), \
+-            "Number of prompts and llava images must be same"
+-
+-    ######################################### Prediciting Human Contact #########################################
++    ######################################### 3D Human Contact #########################################
+     elif 'hcontact' in args.contact_type:
+-        print(f'-------> Predicting human contact')
++        print('-------> Predicting human contact')
+         camera_params_humans = HUMAN_VIEW_DICT[model.config.hC_sam_view_type]['cam_params']
+         view_names = list(camera_params_humans.keys())
+-        cam_params = [normalize_cam_params(camera_params_humans[view]) for view in view_names]
+-        cam_params = torch.stack(cam_params).unsqueeze(0).cuda()
++        cam_params = torch.stack([normalize_cam_params(camera_params_humans[v]) for v in view_names]).unsqueeze(0).cuda()
+         base_path = './data/hcontact_vitruvian/'
+-        sam_image_paths = [[f'{base_path}/body_render_norm_{view}.png' for view in view_names]]
+-        overlay_sam_paths = [[f'{base_path}/smplh_body_render_blue_{view}.png' for view in view_names]]
+         BASE_PROMPT = ['Which body parts are in contact with the {object}? Segment these contact areas.']
+         mask_color = (np.array([1.0, 0.15, 0.10]) * 255).astype(np.uint8)
+-
+-        prompts = []
+-        for base_prompt in BASE_PROMPT:
+-            for llava_image_path in llava_image_paths:
+-                object_name = llava_image_path.split('/')[-1].split('__')[0].lower()
+-                prompts.append(base_prompt.format(object=object_name))
+-        
++        prompts = [p.format(object=lp.split('/')[-1].split('__')[0].lower())
++                   for p in BASE_PROMPT for lp in llava_image_paths]
+         llava_image_paths = llava_image_paths * len(BASE_PROMPT)
+-        sam_image_paths = sam_image_paths * len(llava_image_paths)
+-        overlay_sam_paths = overlay_sam_paths * len(llava_image_paths)
++        sam_image_paths   = [[f'{base_path}/body_render_norm_{v}.png' for v in view_names]] * len(llava_image_paths)
++        overlay_sam_paths = [[f'{base_path}/smplh_body_render_blue_{v}.png' for v in view_names]] * len(llava_image_paths)
+         lift2d_dict_paths = [None] * len(llava_image_paths)
+ 
+-        assert len(prompts) == len(llava_image_paths) == len(sam_image_paths), \
+-            "Number of prompts, llava images and sam images must be same"
+-
++    # ------------------------------------------------------------------
++    # Inference loop
++    # ------------------------------------------------------------------
++    run_seconds = 0.0  
+     for prompt, llava_image_path, sam_image_path, overlay_sam_path, lift2d_dict_path in \
+-                            zip(prompts, llava_image_paths, sam_image_paths, overlay_sam_paths, lift2d_dict_paths): 
++            zip(prompts, llava_image_paths, sam_image_paths, overlay_sam_paths, lift2d_dict_paths):
+ 
+-        # Set output path based on input mode and contact type
+         if args.input_mode == "folder":
+             args.vis_save_path = os.path.dirname(llava_image_path) + '/contact_output'
+         elif 'h2dcontact' in args.contact_type:
+-            # For 2D contact, create output directory structure similar to original demo
+             fname_base = llava_image_path.split("/")[-1].split(".")[0]
+             args.vis_save_path = f'output/contact2d_output/{fname_base}'
+         else:
+@@ -312,32 +357,21 @@
+ 
+         conv = conversation_lib.conv_templates[args.conv_type].copy()
+         conv.messages = []
+-        prompt = DEFAULT_IMAGE_TOKEN + "\n" + prompt
++        prompt_text = DEFAULT_IMAGE_TOKEN + "\n" + prompt
+         if args.use_mm_start_end:
+-            replace_token = (
+-                DEFAULT_IM_START_TOKEN + DEFAULT_IMAGE_TOKEN + DEFAULT_IM_END_TOKEN
+-            )
+-            prompt = prompt.replace(DEFAULT_IMAGE_TOKEN, replace_token)
+-
+-        conv.append_message(conv.roles[0], prompt)
++            replace_token = DEFAULT_IM_START_TOKEN + DEFAULT_IMAGE_TOKEN + DEFAULT_IM_END_TOKEN
++            prompt_text = prompt_text.replace(DEFAULT_IMAGE_TOKEN, replace_token)
++        conv.append_message(conv.roles[0], prompt_text)
+         conv.append_message(conv.roles[1], "")
+-        prompt = conv.get_prompt()
++        prompt_text = conv.get_prompt()
+ 
+-        if not (os.path.exists(llava_image_path)):
+-            print("File not found in {}".format(llava_image_path))
++        if not os.path.exists(llava_image_path):
++            print(f"File not found: {llava_image_path}")
+             continue
+ 
+-        image_llava_np = cv2.imread(llava_image_path)
+-        image_llava_np = cv2.cvtColor(image_llava_np, cv2.COLOR_BGR2RGB)
+-
+-        image_clip = (
+-            clip_image_processor.preprocess(image_llava_np, return_tensors="pt")[
+-                "pixel_values"
+-            ][0]
+-            .unsqueeze(0)
+-            .cuda()
+-        )
++        image_llava_np = cv2.cvtColor(cv2.imread(llava_image_path), cv2.COLOR_BGR2RGB)
+ 
++        image_clip = clip_image_processor.preprocess(image_llava_np, return_tensors="pt")["pixel_values"][0].unsqueeze(0).cuda()
+         if args.precision == "bf16":
+             image_clip = image_clip.bfloat16()
+         elif args.precision == "fp16":
+@@ -345,218 +379,148 @@
+         else:
+             image_clip = image_clip.float()
+ 
+-        # Handle 2D contact case differently
+         if 'h2dcontact' in args.contact_type:
+-            # For 2D contact, use the original image as SAM input
+             orig_size_list = [image_llava_np.shape[:2]]
+             sam_img = transform.apply_image(image_llava_np)
+             resize_list = [sam_img.shape[:2]]
+-            sam_img = torch.from_numpy(sam_img).permute(2, 0, 1).contiguous()
+-            sam_multiview = preprocess(sam_img).unsqueeze(0).unsqueeze(0).cuda()
+-            
++            sam_multiview = preprocess(torch.from_numpy(sam_img).permute(2, 0, 1).contiguous()).unsqueeze(0).unsqueeze(0).cuda()
+         else:
+-            # Original 3D contact processing
+-            valid_mask_region = []
+-            sam_image = [Image.open(sam_img) for sam_img in sam_image_path]
+-            sam_multiview = np.stack([np.asarray(sam_img) for sam_img in sam_image], axis=0)
+-            valid_masks_region = [(sam_img.sum(axis=-1) < 255*3).astype(np.uint8) for sam_img in sam_multiview]
+-            sam_multiview = [transform.apply_image(sam_img) for sam_img in sam_multiview]
+-            resize_list = [sam_multiview[0].shape[:2]]
+-            sam_multiview = torch.stack([preprocess(torch.from_numpy(sam_img).permute(2, 0, 1).contiguous()) for sam_img in sam_multiview])
+-            sam_multiview = sam_multiview.unsqueeze(0).cuda()
++            sam_images = [np.asarray(Image.open(p)) for p in sam_image_path]
++            valid_masks_region = [(s.sum(axis=-1) < 255 * 3).astype(np.uint8) for s in sam_images]
++            sam_resized = [transform.apply_image(s) for s in sam_images]
++            resize_list = [sam_resized[0].shape[:2]]
++            sam_multiview = torch.stack([
++                preprocess(torch.from_numpy(s).permute(2, 0, 1).contiguous()) for s in sam_resized
++            ]).unsqueeze(0).cuda()
+ 
+         if args.precision == "bf16":
+             sam_multiview = sam_multiview.bfloat16()
+-            cam_params = cam_params.bfloat16()
++            cam_params    = cam_params.bfloat16()
+         elif args.precision == "fp16":
+             sam_multiview = sam_multiview.half()
+-            cam_params = cam_params
+         else:
+             sam_multiview = sam_multiview.float()
+-            cam_params = cam_params
+ 
+-        input_ids = tokenizer_image_token(prompt, tokenizer, return_tensors="pt")
+-        input_ids = input_ids.unsqueeze(0).cuda()
++        input_ids = tokenizer_image_token(prompt_text, tokenizer, return_tensors="pt").unsqueeze(0).cuda()
+ 
++        torch.cuda.synchronize()
++        _t0 = time.perf_counter()
++        
+         output = model.evaluate(
+-            image_clip,
+-            sam_multiview,
+-            input_ids,
+-            cam_params,
+-            resize_list,
++            image_clip, sam_multiview, input_ids, cam_params, resize_list,
+             original_size_list=resize_list if 'h2dcontact' not in args.contact_type else orig_size_list,
+             lift2d_dict_path=lift2d_dict_path,
+             contact_type=args.contact_type,
+             max_new_tokens=512,
+             tokenizer=tokenizer,
+         )
++        torch.cuda.synchronize()
++        run_seconds += time.perf_counter() - _t0
++        
+         output_ids, pred_masks = output["output_ids"], output["pred_masks"]
+ 
+-        # Handle 2D contact output
+-        if 'h2dcontact' in args.contact_type:
+-            # Decode the output text
+-            output_ids = output_ids[0][output_ids[0] != IMAGE_TOKEN_INDEX]
+-            text_output = tokenizer.decode(output_ids, skip_special_tokens=False)
+-            text_output = text_output.replace("\n", "").replace("  ", " ")
+-            print(f'\n---> {llava_image_path.split("/")[-1]}: {text_output}')
+-            
+-            pred_masks = pred_masks[0][0]
++        # ---- decode text output ----
++        out_ids = output_ids[0][output_ids[0] != IMAGE_TOKEN_INDEX]
++        text_output = tokenizer.decode(out_ids, skip_special_tokens=False).replace("\n", "").replace("  ", " ")
++        print(f'\n---> {llava_image_path.split("/")[-1]}: {text_output}')
+ 
+-            if pred_masks is not None:
+-                binary_mask = (pred_masks > 0.5).cpu().numpy().astype(np.uint8)
++        fname_base  = llava_image_path.split("/")[-1].split(".")[0]
++        model_name  = args.version.split("/")[-1]
+ 
++        if 'h2dcontact' in args.contact_type:
++            pred_mask = pred_masks[0][0]
++            if pred_mask is not None:
++                binary_mask = (pred_mask > 0.5).cpu().numpy().astype(np.uint8)
+                 alpha = 0.6
+-                mask_color_cyan = (np.array([0.0, 1.0, 1.0]) * 255).astype(np.uint8)  # Cyan
+-                mask_color_red = (np.array([1.0, 0.15, 0.10]) * 255).astype(np.uint8)
+-
+-                # Save original image
+-                output_image_path = os.path.join(args.vis_save_path, 'image.png')
+-                cv2.imwrite(output_image_path, cv2.cvtColor(image_llava_np, cv2.COLOR_RGB2BGR))
+-                
+-                # Red overlay
+-                overlay_image_red = image_llava_np.copy()
+-                overlay_image_red[binary_mask == 1] = mask_color_red
+-                final_overlay_red = cv2.addWeighted(
+-                    image_llava_np, 1 - alpha, overlay_image_red, alpha, 0)
+-                fname = llava_image_path.split("/")[-1].split(".")[0]
+-                model_name = args.version.split("/")[-1]
+-                output_image_path = os.path.join(args.vis_save_path, f'{model_name}_{fname}_red.png')
+-                cv2.imwrite(output_image_path, cv2.cvtColor(final_overlay_red, cv2.COLOR_RGB2BGR))
+-                print(f"Saved red overlay image to {output_image_path}")
+-
+-                # Cyan overlay
+-                overlay_image_cyan = image_llava_np.copy()
+-                overlay_image_cyan[binary_mask == 1] = mask_color_cyan
+-                final_overlay_cyan = cv2.addWeighted(
+-                    image_llava_np, 1 - alpha, overlay_image_cyan, alpha, 0)
+-                output_image_path = os.path.join(args.vis_save_path, f'{model_name}_{fname}_cyan.png')
+-                cv2.imwrite(output_image_path, cv2.cvtColor(final_overlay_cyan, cv2.COLOR_RGB2BGR))
+-                print(f"Saved cyan overlay image to {output_image_path}")
++                cv2.imwrite(os.path.join(args.vis_save_path, 'image.png'),
++                            cv2.cvtColor(image_llava_np, cv2.COLOR_RGB2BGR))
++                for colour, suffix in [
++                    ((np.array([1.0, 0.15, 0.10]) * 255).astype(np.uint8), 'red'),
++                    ((np.array([0.0, 1.0, 1.0])  * 255).astype(np.uint8), 'cyan'),
++                ]:
++                    ov = image_llava_np.copy()
++                    ov[binary_mask == 1] = colour
++                    blended = cv2.addWeighted(image_llava_np, 1 - alpha, ov, alpha, 0)
++                    out_path = os.path.join(args.vis_save_path, f'{model_name}_{fname_base}_{suffix}.png')
++                    cv2.imwrite(out_path, cv2.cvtColor(blended, cv2.COLOR_RGB2BGR))
++                    print(f"Saved {suffix} overlay to {out_path}")
+         else:
+-            # Original 3D contact processing
+-            # Save 3D contact vertices
+             pred_contact_3d = output["pred_contact_3d"].detach()
+-            print(f'---> Num of non-zero contact vertices: {pred_contact_3d[pred_contact_3d != 0].shape[0]}')
+-
+-            # Determine save path for vertices based on input mode
+-            if args.input_mode == "folder":
+-                vertices_save_dir = os.path.dirname(llava_image_path)
+-            else:
+-                vertices_save_dir = args.vis_save_path
+-            
+-            fname_base = llava_image_path.split("/")[-1].split(".")[0]
++            print(f'---> Non-zero contact vertices: {pred_contact_3d[pred_contact_3d != 0].shape[0]}')
++            vertices_save_dir = os.path.dirname(llava_image_path) if args.input_mode == "folder" else args.vis_save_path
+ 
+             if args.contact_type == 'hcontact':
+                 pred_contact_3d_smplx = convert_contacts(pred_contact_3d, smpl_to_smlpx_mapping)
+-                np.savez(f'{vertices_save_dir}/{fname_base}_hcontact_vertices.npz', \
+-                        pred_contact_3d_smplh=pred_contact_3d.cpu(), pred_contact_3d_smplx=pred_contact_3d_smplx.cpu())
+-                
+-                # Process SMPLX mesh with contact vertices
+-                output_smplx_path = os.path.join(args.vis_save_path, f'{fname_base}_smplx_body_with_hcontacts.obj')
++                np.savez(f'{vertices_save_dir}/{fname_base}_hcontact_vertices.npz',
++                         pred_contact_3d_smplh=pred_contact_3d.cpu(),
++                         pred_contact_3d_smplx=pred_contact_3d_smplx.cpu())
+                 process_smplx_mesh_with_contacts(
+-                    pred_contact_3d_smplx, 
+-                    output_smplx_path,
+-                    contact_threshold=0.3,
+-                    gender='neutral'
++                    pred_contact_3d_smplx,
++                    os.path.join(args.vis_save_path, f'{fname_base}_smplx_body_with_hcontacts.obj'),
++                    contact_threshold=0.3, gender='neutral'
+                 )
+             else:
+-                np.savez(f'{vertices_save_dir}/{fname_base}_oafford_vertices.npz', pred_contact_3d=pred_contact_3d.cpu())
+-                
+-                # Process object mesh with contact vertices for ocontact/oafford
+-                # Object contact always uses folder-based structure
++                np.savez(f'{vertices_save_dir}/{fname_base}_oafford_vertices.npz',
++                         pred_contact_3d=pred_contact_3d.cpu())
+                 obj_mesh_path = os.path.join(os.path.dirname(llava_image_path), 'object_mesh.obj')
+-                    
+                 if os.path.exists(obj_mesh_path):
+-                    output_obj_path = os.path.join(args.vis_save_path, f'{fname_base}_object_mesh_with_contacts_{args.contact_type}.obj')
+                     process_object_mesh_with_contacts(
+-                        obj_mesh_path, 
+-                        pred_contact_3d[0], 
+-                        output_obj_path,
++                        obj_mesh_path, pred_contact_3d[0],
++                        os.path.join(args.vis_save_path,
++                                     f'{fname_base}_object_mesh_with_contacts_{args.contact_type}.obj'),
+                         contact_threshold=0.5
+                     )
+                 else:
+                     print(f'Warning: object mesh not found at {obj_mesh_path}')
+-            
+-            # Decode the output text
+-            output_ids = output_ids[0][output_ids[0] != IMAGE_TOKEN_INDEX]
+-            text_output = tokenizer.decode(output_ids, skip_special_tokens=False)
+-            text_output = text_output.replace("\n", "").replace("  ", " ")
+-            print(f'\n---> {llava_image_path.split("/")[-1]}: {text_output}')
+-            
+-            pred_masks = pred_masks[0]
+ 
+-            overlay_images = []
++            pred_masks = pred_masks[0]
+             if pred_masks.shape[0] == 0:
+                 continue
++
++            overlay_images = []
+             for i, pred_mask in enumerate(pred_masks):
+-                pred_mask = pred_mask.detach().cpu().numpy()
+-                pred_mask = pred_mask > 0.3 if args.contact_type == 'hcontact' else pred_mask > 0.5
+-                
+-                overlay_sam_view_path = overlay_sam_path[i]
+-                overlay_sam = cv2.imread(overlay_sam_view_path)
+-                overlay_sam = cv2.cvtColor(overlay_sam, cv2.COLOR_BGR2RGB)
+-
+-                valid_mask_region = valid_masks_region[i]
+-                pred_mask = np.logical_and(pred_mask, valid_mask_region)
+-                
+-                # Expand pred_mask to match the RGB channels
+-                pred_mask_3d = np.stack([pred_mask] * 3, axis=2)
+-                
+-                # Apply the mask and ensure result is uint8
+-                overlay_sam = np.where(pred_mask_3d, 
+-                                    overlay_sam * 0.5 + mask_color * 0.5,
+-                                    overlay_sam)
++                pred_mask_np = pred_mask.detach().cpu().numpy()
++                pred_mask_np = pred_mask_np > (0.3 if args.contact_type == 'hcontact' else 0.5)
++                pred_mask_np = np.logical_and(pred_mask_np, valid_masks_region[i])
++                overlay_sam = cv2.cvtColor(cv2.imread(overlay_sam_path[i]), cv2.COLOR_BGR2RGB)
++                pred_mask_3d = np.stack([pred_mask_np] * 3, axis=2)
++                overlay_sam = np.where(pred_mask_3d, overlay_sam * 0.5 + mask_color * 0.5, overlay_sam)
+                 overlay_sam = np.clip(overlay_sam, 0, 255).astype(np.uint8)
+-                
+-                overlay_sam = cv2.cvtColor(overlay_sam, cv2.COLOR_RGB2BGR)
+-                
+-                # Store the overlay image
+-                overlay_images.append(overlay_sam)
+-                
+-            # Create 2x2 grid
++                overlay_images.append(cv2.cvtColor(overlay_sam, cv2.COLOR_RGB2BGR))
++
+             h, w = overlay_images[0].shape[:2]
+-            grid = np.zeros((h*2, w*2, 3), dtype=np.uint8)
++            grid = np.zeros((h * 2, w * 2, 3), dtype=np.uint8)
++            grid[:h, :w] = overlay_images[0]
++            grid[:h, w:] = overlay_images[1]
++            grid[h:, :w] = overlay_images[2]
++            grid[h:, w:] = overlay_images[3]
+ 
+-            # Place images in grid
+-            grid[:h, :w] = overlay_images[0]  # top-left
+-            grid[:h, w:] = overlay_images[1]  # top-right
+-            grid[h:, :w] = overlay_images[2]  # bottom-left
+-            grid[h:, w:] = overlay_images[3]  # bottom-right
+-
+-            # Save concatenated image
+-            fname = llava_image_path.split("/")[-1].split(".")[0]
+-            model_name = args.version.split("/")[-1]
+-            
+             if args.input_mode == "file" and "hcontact" in args.contact_type:
+-                # For file mode with hcontact, create combined image with input and grid
+-                input_image = cv2.imread(llava_image_path)
+-                input_h, input_w = input_image.shape[:2]
+-                grid_h, grid_w = grid.shape[:2]
+-                
+-                # Resize input image to match grid height
+-                if input_h != grid_h:
+-                    aspect_ratio = input_w / input_h
+-                    new_width = int(grid_h * aspect_ratio)
+-                    input_image_resized = cv2.resize(input_image, (new_width, grid_h))
+-                else:
+-                    input_image_resized = input_image
+-                    new_width = input_w
+-                
+-                # Create combined image: input on left, grid on right
+-                combined_width = new_width + grid_w
+-                combined_image = np.zeros((grid_h, combined_width, 3), dtype=np.uint8)
+-                combined_image[:, :new_width] = input_image_resized
+-                combined_image[:, new_width:] = grid
+-                
+-                combined_save_path = f'{args.vis_save_path}/{model_name}_{fname}_{args.contact_type}_combined.jpg'
+-                cv2.imwrite(combined_save_path, combined_image)
+-                print("Combined image saved at: {}".format(combined_save_path))
++                inp_img = cv2.imread(llava_image_path)
++                ih, iw = inp_img.shape[:2]
++                gh, gw = grid.shape[:2]
++                if ih != gh:
++                    inp_img = cv2.resize(inp_img, (int(gh * iw / ih), gh))
++                combined = np.zeros((gh, inp_img.shape[1] + gw, 3), dtype=np.uint8)
++                combined[:, :inp_img.shape[1]] = inp_img
++                combined[:, inp_img.shape[1]:] = grid
++                save_path = f'{args.vis_save_path}/{model_name}_{fname_base}_{args.contact_type}_combined.jpg'
++                cv2.imwrite(save_path, combined)
++                print(f"Combined image saved at: {save_path}")
+             else:
+-                # Original behavior for folder mode or object contact
+-                concat_save_path = f'{args.vis_save_path}/{model_name}_{fname}_{args.contact_type}_concat.jpg'
+-                cv2.imwrite(concat_save_path, grid)
+-                print("Concatenated image saved at: {}".format(concat_save_path))
++                save_path = f'{args.vis_save_path}/{model_name}_{fname_base}_{args.contact_type}_concat.jpg'
++                cv2.imwrite(save_path, grid)
++                print(f"Concatenated image saved at: {save_path}")
+                 shutil.copy(llava_image_path, args.vis_save_path)
++    import json
++    try:
++        with open(os.path.join(img_folder, "timing_run.json"), "w") as f:
++            json.dump({"contact_type": args.contact_type,
++                       "run_seconds": round(run_seconds, 2),
++                       "n_samples": len(llava_image_paths)}, f, indent=2)
++        print(f"[timing] InteractVLM ({args.contact_type}) run only: {run_seconds:.2f}s")
++    except Exception as e:
++        print(f"[timing] could not save: {e}")
+ 
+ if __name__ == "__main__":
+-    main(sys.argv[1:])
++    main(sys.argv[1:])
+\ No newline at end of file
+--- a/scripts/run_demo.sh
++++ b/scripts/run_demo.sh
+@@ -2,9 +2,11 @@
+ 
+ export PATH=$PATH
+ export CRYPTOGRAPHY_OPENSSL_NO_LEGACY=1
+-export HF_HOME='.cache/huggingface'
+-export HF_HOME='/is/cluster/sdwivedi/.cache/huggingface'
+-
++export HF_HOME=${HF_HOME:-$HOME/.cache/huggingface}
++export TRANSFORMERS_CACHE=${TRANSFORMERS_CACHE:-$HF_HOME}
++export HF_HUB_CACHE=${HF_HUB_CACHE:-$HF_HOME}
++export XDG_CACHE_HOME=${XDG_CACHE_HOME:-$HOME/.cache}
++export HF_XET_CACHE=${HF_XET_CACHE:-$HF_HOME/xet}
+ 
+ # Check if user provided the contact type
+ if [ -z "$1" ]; then
+@@ -48,7 +50,7 @@
+         ;;
+     *)
+         echo "Error: Invalid contact type '$contact_type'"
+-        echo "Valid options are: hcontact, oafford"
++        echo "Valid options are: hcontact, oafford, hcontact-wScene, hcontact-ocontact, h2dcontact"
+         exit 1
+         ;;
+ esac
+@@ -62,4 +64,5 @@
+         --version="$model_path" \
+         --img_folder=${input_img_folder} \
+         --contact_type="$contact_type" \
+-        --input_mode="$input_mode"
+\ No newline at end of file
++        --input_mode="$input_mode" \
++        --load_in_4bit
+\ No newline at end of file

@@ -1,0 +1,102 @@
+--- a/GroundingDINO/groundingdino/config/GroundingDINO_SwinB.py
++++ b/GroundingDINO/groundingdino/config/GroundingDINO_SwinB.py
+@@ -32,6 +32,7 @@
+ dn_labelbook_size = 2000
+ max_text_len = 256
+ text_encoder_type = "bert-base-uncased"
++bert_base_uncased_path = ""  # Set to local path to use cached BERT model
+ use_text_enhancer = True
+ use_fusion_layer = True
+ use_checkpoint = True
+--- a/GroundingDINO/groundingdino/models/GroundingDINO/bertwarper.py
++++ b/GroundingDINO/groundingdino/models/GroundingDINO/bertwarper.py
+@@ -26,7 +26,37 @@
+ 
+         self.get_extended_attention_mask = bert_model.get_extended_attention_mask
+         self.invert_attention_mask = bert_model.invert_attention_mask
+-        self.get_head_mask = bert_model.get_head_mask
++
++        # Compatibility fix for newer transformers versions
++        if hasattr(bert_model, 'get_head_mask'):
++            self.get_head_mask = bert_model.get_head_mask
++        else:
++            # Fallback implementation for newer transformers
++            self.get_head_mask = self._get_head_mask
++
++    def _get_head_mask(self, head_mask, num_hidden_layers, is_attention_chunked=False):
++        """
++        Fallback implementation of get_head_mask for newer transformers versions
++        Prepare the head mask if needed.
++        """
++        if head_mask is not None:
++            head_mask = self._convert_head_mask_to_5d(head_mask, num_hidden_layers)
++            if is_attention_chunked is True:
++                head_mask = head_mask.unsqueeze(-1)
++        else:
++            head_mask = [None] * num_hidden_layers
++        return head_mask
++
++    def _convert_head_mask_to_5d(self, head_mask, num_hidden_layers):
++        """Convert head mask to 5D tensor if necessary"""
++        if head_mask.dim() == 1:
++            head_mask = head_mask.unsqueeze(0).unsqueeze(0).unsqueeze(-1).unsqueeze(-1)
++            head_mask = head_mask.expand(num_hidden_layers, -1, -1, -1, -1)
++        elif head_mask.dim() == 2:
++            head_mask = head_mask.unsqueeze(1).unsqueeze(-1).unsqueeze(-1)
++        assert head_mask.dim() == 5, f"head_mask.dim != 5, instead {head_mask.dim()}"
++        head_mask = head_mask.to(dtype=self.config.torch_dtype if hasattr(self.config, 'torch_dtype') else torch.float32)
++        return head_mask
+ 
+     def forward(
+         self,
+@@ -107,7 +137,7 @@
+         # We can provide a self-attention mask of dimensions [batch_size, from_seq_length, to_seq_length]
+         # ourselves in which case we just need to make it broadcastable to all heads.
+         extended_attention_mask: torch.Tensor = self.get_extended_attention_mask(
+-            attention_mask, input_shape, device
++            attention_mask, input_shape
+         )
+ 
+         # If a 2D or 3D attention mask is provided for the cross-attention
+--- a/GroundingDINO/groundingdino/util/inference.py
++++ b/GroundingDINO/groundingdino/util/inference.py
+@@ -90,6 +90,7 @@
+     boxes = boxes * torch.Tensor([w, h, w, h])
+     xyxy = box_convert(boxes=boxes, in_fmt="cxcywh", out_fmt="xyxy").numpy()
+     detections = sv.Detections(xyxy=xyxy)
++    detections.class_id = np.arange(len(detections))
+ 
+     labels = [
+         f"{phrase} {logit:.2f}"
+@@ -98,8 +99,10 @@
+     ]
+ 
+     box_annotator = sv.BoxAnnotator()
++    label_annotator = sv.LabelAnnotator()
+     annotated_frame = cv2.cvtColor(image_source, cv2.COLOR_RGB2BGR)
+-    annotated_frame = box_annotator.annotate(scene=annotated_frame, detections=detections, labels=labels)
++    annotated_frame = box_annotator.annotate(scene=annotated_frame, detections=detections)
++    annotated_frame = label_annotator.annotate(scene=annotated_frame, detections=detections, labels=labels)
+     return annotated_frame
+ 
+ 
+@@ -254,4 +257,4 @@
+             if string in s.lower():
+                 return i
+         print("There's a wrong phrase happen, this is because of our post-process merged wrong tokens, which will be modified in the future. We will assign it with a random label at this time.")
+-        return 0
+\ No newline at end of file
++        return 0
+--- a/requirements.txt
++++ b/requirements.txt
+@@ -14,8 +14,8 @@
+ supervision
+ termcolor
+ timm
+-torch
+-torchvision
++# torch
++# torchvision
+ transformers
+ yapf
+ nltk

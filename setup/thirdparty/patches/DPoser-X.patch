@@ -1,0 +1,102 @@
+--- a/download_models.py
++++ b/download_models.py
+@@ -1,6 +1,8 @@
+ import argparse
+ import os
+-from huggingface_hub import hf_hub_download, HfFolder
++from huggingface_hub import hf_hub_download#, HfFolder
++from huggingface_hub.utils import get_token
++
+ from typing import List
+ 
+ # --- Configuration ---
+@@ -39,7 +41,8 @@
+     print(f"models_to_download: {models_to_download}")
+     
+     # Get a token if available, otherwise downloads will be anonymous
+-    token = HfFolder.get_token()
++    # token = HfFolder.get_token()
++    token = get_token()
+ 
+     for model_type in sorted(list(models_to_download)):
+         if model_type not in MODEL_FILES:
+--- a/lib/body_model/body_model.py
++++ b/lib/body_model/body_model.py
+@@ -93,8 +93,8 @@
+             self.register_buffer('mean_shape', torch.tensor(smpl_mean_params['shape'], dtype=torch.float32))  # [10]
+             # misc data for evaluation
+             self.face_vertex_idx = np.load(
+-                os.path.join(constants.BODY_MODEL_DIR, 'smplx', 'SMPL-X__FLAME_vertex_ids.npy'))
+-            with open(os.path.join(constants.BODY_MODEL_DIR, 'smplx', 'MANO_SMPLX_vertex_ids.pkl'), 'rb') as f:
++                os.path.join(bm_path, 'SMPL-X__FLAME_vertex_ids.npy'))
++            with open(os.path.join(bm_path, 'MANO_SMPLX_vertex_ids.pkl'), 'rb') as f:
+                 self.hand_vertex_idx = pickle.load(f, encoding='latin1')
+             self.vertex_num = 10475
+         self.model_type = model_type
+--- a/requirements.txt
++++ b/requirements.txt
+@@ -1,22 +1,22 @@
+-numpy
+-scipy
++# numpy
++# scipy
+ scikit-learn
+ scikit-image
+-smplx==0.1.28
+-tqdm
+-yacs
+-absl-py
++# smplx==0.1.28
++# tqdm
++# yacs
++# absl-py
+ ml-collections
+ tensorboardX
+-matplotlib
+-chumpy
+-opencv-python
++# matplotlib
++# chumpy
++# opencv-python
+ torchgeometry
+ plyfile
+ pyglet
+-pymeshlab
+-pyrender
+-trimesh
+-pytorch3d
+-faiss-gpu
+-huggingface-hub
++# pymeshlab
++# pyrender
++# trimesh
++# pytorch3d
++# faiss-gpu
++# huggingface-hub
+--- a/run/tester/wholebody/demo_fit.py
++++ b/run/tester/wholebody/demo_fit.py
+@@ -133,8 +133,23 @@
+                           camera_center,
+                           keypoints)
+         global_orient, wholebody_params, betas, cam_t, joint_loss = results
++        
++        # ---- Print shapes ----
++        print("global_orient shape:", global_orient.shape)
++        print("wholebody_params shape:", wholebody_params.shape)
++        print("betas shape:", betas.shape)
++        print("cam_t shape:", cam_t.shape)
+ 
+-        print('after re-projection loss', joint_loss.sum().item())
++        # Convert tensors to numpy
++        params_dict = {
++            "global_orient": global_orient.detach().cpu().numpy(),
++            "wholebody_params": wholebody_params.detach().cpu().numpy(),
++            "betas": betas.detach().cpu().numpy(),
++            "cam_t": cam_t.detach().cpu().numpy(),
++        }
++
++        # Save as npz
++        np.savez(os.path.join(args.outdir,"smplify_results.npz"), **params_dict)
+ 
+         with torch.no_grad():
+             fitted_output = smpl(betas=betas,

@@ -1,0 +1,13 @@
+# ENACT third-party dependencies.
+# Each row: name <TAB> upstream url <TAB> pinned commit <TAB> licence
+# Nothing here is redistributed by ENACT; setup/fetch_thirdparty.sh clones each
+# repository at the pinned commit and applies setup/thirdparty/patches/<name>.patch.
+#
+# name	url	commit	licence
+GVHMR	https://github.com/zju3dv/GVHMR	088caff492aa38c2d82cea363b78a3c65a83118f	ZJU non-commercial research
+DPoser-X	https://github.com/moonbow721/DPoser-X	c373fce3d364a4a0946e8445fdea5cbfd490e837	MIT
+InteractVLM	https://github.com/saidwivedi/InteractVLM	ea5161703584c627993c603fd6e63cdc97e4e22a	MPI non-commercial research
+MoGe	https://github.com/microsoft/MoGe	07444410f1e33f402353b99d6ccd26bd31e469e8	MIT
+kimodo	https://github.com/nv-tlabs/kimodo	7410abeaff64cfb53083ed581f1fbd6a204def96	Apache-2.0 (code)
+sam-3d-objects	https://github.com/facebookresearch/sam-3d-objects	a59c8606d79506407f32e7b14889942a4d36af6b	Meta SAM License
+Grounded-Segment-Anything	https://github.com/IDEA-Research/Grounded-Segment-Anything	126abe633ffe333e16e4a0a4e946bc1003caf757	Apache-2.0

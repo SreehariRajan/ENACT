@@ -1,0 +1,94 @@
+# ── pipeline outputs ─────────────────────────────────────────────────────────
+outputs/
+runs/
+logs/
+wandb/
+*.log
+
+# ── third-party sources (fetched, see setup/fetch_thirdparty.sh) ─────────────
+# Not redistributed by ENACT. Each is cloned at the commit pinned in
+# setup/thirdparty/manifest.tsv and patched from setup/thirdparty/.
+/src/GVHMR/
+/src/DPoser-X/
+/src/InteractVLM/
+/src/MoGe/
+/src/kimodo/
+/src/sam-3d-objects/
+/src/Grounded-Segment-Anything/
+
+# ── model weights (downloaded, see README) ───────────────────────────────────
+deps/*
+!deps/.gitkeep
+
+# weight formats anywhere outside the fetched source trees
+/*.pth
+/*.pt
+/*.ckpt
+/*.safetensors
+/*.bin
+/*.onnx
+/*.h5
+/*.tar
+enact/**/*.pth
+enact/**/*.pt
+enact/**/*.ckpt
+enact/**/*.bin
+
+# ── datasets / large demo media (not needed to run the pipeline) ─────────────
+/data/
+sample-data/*
+!sample-data/courtyard_1/
+*.mp4
+*.avi
+*.mov
+*.gif
+
+# ── generated meshes / point clouds / results ────────────────────────────────
+enact/**/*.ply
+enact/**/*.obj
+enact/**/*.npz
+enact/**/*.npy
+enact/**/*.csv
+src/human_fitting/*.ply
+src/human_fitting/*.obj
+src/human_fitting/*.png
+/*.csv
+/*.ply
+/*.obj
+
+# ── python ───────────────────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+dist/
+*.egg-info/
+.eggs/
+.pytest_cache/
+.mypy_cache/
+.ipynb_checkpoints/
+*.ipynb
+
+# ── environments ─────────────────────────────────────────────────────────────
+venv/
+.venv/
+env/
+husmo/
+.conda/
+
+# ── secrets / local config ───────────────────────────────────────────────────
+.env
+.env.*
+*.pem
+*.key
+secrets.*
+credentials.*
+
+# ── editors / os ─────────────────────────────────────────────────────────────
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db

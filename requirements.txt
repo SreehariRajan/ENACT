@@ -1,0 +1,102 @@
+# ============================================================
+# ENACT — core Python requirements
+# ============================================================
+# Stage-specific extras (DPoser-X, GVHMR, Kimodo, ViTPose/RTMPose,
+# pytorch3d, viser, open3d) are installed by setup/setup_environment.sh
+# ============================================================
+
+# Core Dependencies
+# ============================================================
+numpy
+torch>=2.0.0
+torchvision
+h5py==3.15.1
+# chumpy==0.70
+chumpy-fix==0.0.1
+
+# Computer Vision & Image Processing
+# ============================================================
+opencv-python>=4.10.0
+Pillow>=10.4.0
+matplotlib>=3.9.2
+
+# 3D Processing
+# ============================================================
+trimesh>=4.5.1
+scipy>=1.14.1
+
+# Deep Learning & AI Models
+# ============================================================
+transformers
+diffusers
+timm
+fairscale
+supervision
+accelerate  # For local VLM inference
+# bitsandbytes==0.49.2
+
+# Hugging Face & Model Hub
+# ============================================================
+huggingface_hub>=0.25.2
+
+# UI & Visualization
+# ============================================================
+gradio>=2.8.13
+
+# Utilities
+# ============================================================
+click>=8.1.7
+requests
+PyYAML
+termcolor
+yapf
+
+# Configuration & Data Handling
+# ============================================================
+addict
+pycocotools
+setuptools
+
+# NLP & Text Processing
+# ============================================================
+nltk
+
+# ONNX Runtime
+# ============================================================
+onnxruntime
+
+# LLM API (for Grounded-SAM & VLM Action Parser)
+# ============================================================
+litellm
+anthropic>=0.40.0
+openai>=1.0.0
+
+# Jupyter Support
+# ============================================================
+jupyter
+notebook
+ipykernel
+
+# MoGe Specific Git Dependencies
+# ============================================================
+# utils3d and pipeline from MoGe
+git+https://github.com/EasternJournalist/utils3d.git@3fab839f0be9931dac7c8488eb0e1600c236e183
+git+https://github.com/EasternJournalist/pipeline.git@866f059d2a05cde05e4a52211ec5051fd5f276d6
+
+
+smplx
+scikit-learn==1.7.2
+# ============================================================
+# Additional installation steps (handled by setup/setup_environment.sh)
+# ============================================================
+# 0. Fetch third-party sources first: bash setup/fetch_thirdparty.sh
+#    (they are not redistributed with ENACT; see setup/thirdparty/manifest.tsv)
+# 1. pip install -e src/Grounded-Segment-Anything/GroundingDINO
+# 2. pip install -e src/Grounded-Segment-Anything/segment_anything
+# 3. pip install -e src/MoGe
+# 4. SAM checkpoint -> deps/sam_vit_h_4b8939.pth
+#    wget -O deps/sam_vit_h_4b8939.pth \
+#      https://dl.fbaipublicfiles.com/segment_anything/sam_vit_h_4b8939.pth
+# 5. Grounding DINO weights download from HuggingFace on first run
+#    (or python setup/download_groundingdino.py -> deps/GroundingDINO)
+# ============================================================
